@@ -5,6 +5,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import worker from './dist/server/index.js';
+import { createAcquisition } from './acquisition.mjs';
 import { createGoogleSearch } from './google-search.mjs';
 import { createWebAnalytics } from './web-analytics.mjs';
 
@@ -58,6 +59,7 @@ function reply(res, status, payload, headers = {}) {
 sqlite.exec('CREATE TABLE IF NOT EXISTS hub_ad_notes (id TEXT PRIMARY KEY REFERENCES hub_events(id) ON DELETE CASCADE, comment TEXT NOT NULL)');
 const webAnalytics = createWebAnalytics(sqlite, reply);
 const googleSearch = createGoogleSearch(sqlite, reply, origin);
+const acquisition = createAcquisition(sqlite, reply, origin);
 const server = http.createServer(async (req, res) => {
   try {
     if (!req.url?.startsWith('/') || req.url.startsWith('//')) return reply(res, 400, {error:'Invalid URL'});
@@ -91,6 +93,7 @@ const server = http.createServer(async (req, res) => {
       }
       body = Buffer.concat(chunks);
     }
+    if (isOwner && (url.pathname==='/api/v1/acquisition'||url.pathname.startsWith('/api/v1/acquisition/'))) return await acquisition.handle(req,res,url,body);
     if (url.pathname === '/api/v1/ad-expenses' && isOwner && req.method === 'POST') {
       if (req.headers.origin !== origin.origin) return reply(res,403,{error:'Forbidden origin'});
       let d; try { d=JSON.parse(body.toString()); } catch { return reply(res,400,{error:'Invalid JSON'}); }
@@ -126,6 +129,7 @@ server.requestTimeout = 30000;
 server.headersTimeout = 15000;
 server.listen(Number(PORT), HOST, () => console.log('TG Studio Hub listening on port ' + server.address().port));
 for (const signal of ['SIGTERM','SIGINT']) process.on(signal, () => {
+  acquisition.close();
   server.close(() => { sqlite.close(); process.exit(0); });
   setTimeout(() => process.exit(1), 10000).unref();
 });

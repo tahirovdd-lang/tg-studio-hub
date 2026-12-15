@@ -1,0 +1,170 @@
+import { createSign } from 'node:crypto';
+const ids=['pos','profi','menu'];
+const hosts={pos:'https://caseonepos.uz',profi:'https://profiuz.uz',menu:'https://menucase.uz'};
+const sources=['Google','Instagram','Telegram','Yandex','Direct','QR / referral','Other','Unknown'];
+const day=(offset=0,now=new Date())=>{
+ const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tashkent',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+ const d=new Date(today+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-offset);return d.toISOString().slice(0,10);
+};
+const prev=d=>new Date(Date.parse(d)-86400000).toISOString().slice(0,10);
+const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+const state=(status,extra={})=>({status,...extra});
+const field=(data,keys)=>Object.fromEntries(keys.map(k=>[k,count(data?.[k])]));
+const gaSource=value=>{const x=String(value||'').toLowerCase();if(x.includes('google'))return 'Google';if(x.includes('instagram'))return 'Instagram';if(x.includes('telegram')||x.includes('t.me'))return 'Telegram';if(x.includes('yandex'))return 'Yandex';if(x.includes('(direct)'))return 'Direct';if(x.includes('qr')||x.includes('referral'))return 'QR / referral';return 'Other'};
+const sourceCounts=data=>Object.fromEntries(sources.filter(k=>count(data?.[k])!==null).map(k=>[k,data[k]]));
+const safeDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+const projectLabel={pos:'CaseonePOS',profi:'Profi.UZ',menu:'MenuCase'};
+export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fetch){
+ sqlite.exec(`CREATE TABLE IF NOT EXISTS hub_telegram_daily(project TEXT NOT NULL,day TEXT NOT NULL,members INTEGER NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project,day));
+ CREATE TABLE IF NOT EXISTS hub_acquisition_reports(day TEXT NOT NULL,days INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(day,days));`);
+ let gaToken,gaPending,scheduled=false,stopped=false,aiBusy=false;
+ const scheduleInfo=()=>{
+  const rows=sqlite.prepare('SELECT day,days FROM hub_acquisition_reports ORDER BY day DESC,days LIMIT 12').all();
+  return {enabled:true,time:'09:00 Asia/Tashkent',latest:rows.filter(r=>r.day===rows[0]?.day)};
+ };
+ async function request(url,opts={}){
+  const r=await fetcher(url,{...opts,redirect:'error',signal:AbortSignal.timeout(12000)});
+  if(!r.ok)throw Error('Provider request failed');return r.json();
+ }
+ async function profi(from,to){
+  const token=env.PROFI_HUB_TOKEN,key=env.PROFI_SUPABASE_ANON_KEY;
+  if(!token||!key)return state('not_configured');
+  try{
+   const data=await request('https://leuuckuyvsbfbiaoqjvm.supabase.co/rest/v1/rpc/tg_hub_acquisition',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({p_token:token,p_from:from,p_to:to})});
+   if(data.from!==from||data.to!==to||count(data.registrations)===null)throw Error();
+   return state('ok',{...field(data,['registrations','clients','specialists','orders','completedOrders']),sources:sourceCounts(data.sources)});
+  }catch{return state('error')}
+ }
+ async function menu(from,to){
+  const token=env.MENUCASE_HUB_TOKEN;
+  if(!token)return state('not_configured');
+  try{
+   const data=await request(hosts.menu+'/api/hub/metrics?'+new URLSearchParams({from,to}),{headers:{Authorization:'Bearer '+token}});
+   if(data.from!==from||data.to!==to||count(data.registrations)===null)throw Error();
+   return state('ok',{...field(data,['registrations','approved','activeTotal','pendingTotal','unknownRegistrationDate']),sources:sourceCounts(data.sources)});
+  }catch{return state('error')}
+ }
+ function local(project,from,to){
+  const rows=sqlite.prepare("SELECT type, COUNT(*) n FROM hub_events WHERE project=? AND day>=? AND day<=? AND type IN ('customer','lead','visit') GROUP BY type").all(project,from,to);
+  const n=type=>rows.find(r=>r.type===type)?.n||0;
+  const intents=sqlite.prepare("SELECT COUNT(*) n FROM hub_web_intents WHERE project=? AND action='consultation' AND day>=? AND day<=?").get(project,from,to).n;
+  const leads=sqlite.prepare("SELECT source,COUNT(*) n FROM hub_events WHERE project=? AND day>=? AND day<=? AND type='lead' GROUP BY source").all(project,from,to);
+  return {visits:n('visit'),leads:n('lead'),customers:n('customer'),consultationAttempts:intents,leadSources:Object.fromEntries(leads.map(x=>[x.source,x.n]))};
+ }
+ async function telegram(project,from,to){
+  const suffix=project.toUpperCase(),chat=env['HUB_TELEGRAM_'+suffix+'_CHAT'],token=env['HUB_TELEGRAM_'+suffix+'_TOKEN']||env.HUB_TELEGRAM_BOT_TOKEN;
+  if(!chat||!token)return state('not_configured');
+  try{
+   if(!/^\d+:[A-Za-z0-9_-]+$/.test(token))throw Error();
+   const d=await request('https://api.telegram.org/bot'+token+'/getChatMemberCount',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:chat})});
+   if(!d.ok||count(d.result)===null)throw Error();
+   const today=day();
+   sqlite.prepare('INSERT INTO hub_telegram_daily(project,day,members,updated_at) VALUES(?,?,?,?) ON CONFLICT(project,day) DO UPDATE SET members=excluded.members,updated_at=excluded.updated_at').run(project,today,d.result,new Date().toISOString());
+   const initial=sqlite.prepare('SELECT day,members FROM hub_telegram_daily WHERE project=? AND day=?').get(project,prev(from));
+   const end=sqlite.prepare('SELECT day,members FROM hub_telegram_daily WHERE project=? AND day=?').get(project,to);
+   return state('ok',{members:d.result,asOf:today,netChange:initial&&end?end.members-initial.members:null,baseline:initial?.day||null});
+  }catch{return state('error')}
+ }
+ async function analyticsToken(){
+  if(gaToken&&gaToken.expires>Date.now())return gaToken.value;
+  if(!gaPending)gaPending=(async()=>{
+   const key=JSON.parse(env.GA4_SERVICE_ACCOUNT_JSON||'{}');
+   if(!key.client_email||!key.private_key)throw Error();
+   const b64=v=>Buffer.from(JSON.stringify(v)).toString('base64url');
+   const now=Math.floor(Date.now()/1000);
+   const payload=b64({alg:'RS256',typ:'JWT'})+'.'+b64({iss:key.client_email,scope:'https://www.googleapis.com/auth/analytics.readonly',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+3600});
+   const signature=createSign('RSA-SHA256').update(payload).sign(key.private_key).toString('base64url');
+   const data=await request('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:payload+'.'+signature})});
+   if(!data.access_token)throw Error();
+   gaToken={value:data.access_token,expires:Date.now()+Math.max(0,(Number(data.expires_in)||3600)-60)*1000};return gaToken.value;
+  })().finally(()=>{gaPending=null});
+  return gaPending;
+ }
+ async function ga4(project,from,to){
+  const property=env['GA4_'+project.toUpperCase()+'_PROPERTY_ID'];
+  if(!property||!env.GA4_SERVICE_ACCOUNT_JSON)return state('not_configured');
+  try{
+   if(!/^\d+$/.test(property))throw Error();
+   const token=await analyticsToken();
+   const report=async extra=>request('https://analyticsdata.googleapis.com/v1beta/properties/'+property+':runReport',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({dateRanges:[{startDate:from,endDate:to}],...extra})});
+   const [d,channels]=await Promise.all([
+    report({metrics:[{name:'activeUsers'},{name:'newUsers'},{name:'sessions'},{name:'screenPageViews'}]}),
+    report({dimensions:[{name:'sessionSourceMedium'}],metrics:[{name:'sessions'}],orderBys:[{metric:{metricName:'sessions'},desc:true}],limit:15})
+   ]);
+   const vals=d.rows?.[0]?.metricValues?.map(v=>count(Number(v.value)))||[];
+   const grouped=new Map();
+   for(const r of (channels.rows||[]).slice(0,15)){const label=gaSource(r.dimensionValues?.[0]?.value),value=count(Number(r.metricValues?.[0]?.value));if(value!==null)grouped.set(label,(grouped.get(label)||0)+value);}
+   return state('ok',{activeUsers:vals[0]??null,newUsers:vals[1]??null,sessions:vals[2]??null,pageViews:vals[3]??null,channels:[...grouped].map(([source,sessions])=>({source,sessions}))});
+  }catch{return state('error')}
+ }
+ async function monitor(project){
+  try{
+   const start=Date.now();const r=await fetcher(hosts[project],{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(8000)});
+   return {status:r.ok?'ok':'error',http:r.status,latencyMs:Date.now()-start,checkedAt:new Date().toISOString()};
+  }catch{return {status:'error',checkedAt:new Date().toISOString()}}
+ }
+ async function collect(from,to,project='all',withMonitor=false){
+  const requested=ids.filter(p=>project==='all'||project===p);
+  const projects=await Promise.all(requested.map(async id=>{
+   const [registration,telegramData,ga,check]=await Promise.all([id==='profi'?profi(from,to):id==='menu'?menu(from,to):Promise.resolve(state('manual')),telegram(id,from,to),ga4(id,from,to),withMonitor?monitor(id):Promise.resolve(null)]);
+   return {id,local:local(id,from,to),registration,telegram:telegramData,ga4:ga,monitor:check};
+  }));
+  return {from,to,projects,aiConfigured:Boolean(env.OPENAI_API_KEY),schedule:scheduleInfo()};
+ }
+ const savedReports=()=>sqlite.prepare('SELECT day,days,data FROM hub_acquisition_reports ORDER BY day DESC,days LIMIT 12').all().map(x=>({day:x.day,days:x.days,data:JSON.parse(x.data)}));
+ async function tick(){
+  if(stopped||scheduled)return;
+  const now=new Date(),hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tashkent',hour:'2-digit',hourCycle:'h23'}).format(now));
+  if(hour<9)return;
+  const today=day(0,now),to=day(1,now);
+  scheduled=true;
+  try{
+   for(const days of [1,7,30]){
+    if(sqlite.prepare('SELECT 1 FROM hub_acquisition_reports WHERE day=? AND days=?').get(today,days))continue;
+    const d=await collect(day(days,now),to,'all',days===1);
+    if(stopped)return;
+    sqlite.prepare('INSERT INTO hub_acquisition_reports(day,days,data) VALUES(?,?,?) ON CONFLICT DO NOTHING').run(today,days,JSON.stringify(d));
+   }
+   sqlite.prepare('DELETE FROM hub_acquisition_reports WHERE day<?').run(day(90,now));
+  }catch{console.warn('[hub-acquisition] scheduled report failed')}finally{scheduled=false}
+ }
+ const timer=setInterval(()=>void tick(),15*60*1000);timer.unref();
+ const startup=setTimeout(()=>void tick(),30000);startup.unref();
+ function parseRange(url){
+  const days=Number(url.searchParams.get('days')||7),project=url.searchParams.get('project')||'all';
+  if(![1,7,30].includes(days)||!['all',...ids,'vintage'].includes(project))return null;
+  const now=new Date();return {from:day(days-1,now),to:day(0,now),project};
+ }
+ async function ai(body){
+  if(!env.OPENAI_API_KEY)return {status:503,data:{error:'Укажите OPENAI_API_KEY на сервере'}};
+  if(aiBusy)return {status:429,data:{error:'Дождитесь предыдущего ответа'}};
+  if(typeof body?.question!=='string'||!body.question.trim()||body.question.length>1500||!['all',...ids].includes(body.project)||![1,7,30].includes(body.days))return {status:400,data:{error:'Invalid question'}};
+  aiBusy=true;
+  try{
+   const now=new Date(),from=day(body.days-1,now),to=day(0,now);
+   const d=await collect(from,to,body.project,body.agent==='monitor');
+   const spend=sqlite.prepare("SELECT project,source,SUM(amount) amount FROM hub_events WHERE type='ad_spend' AND day>=? AND day<=? AND (?='all' OR project=?) GROUP BY project,source").all(from,to,body.project,body.project);
+   const search=Array.isArray(body.search)?body.search.slice(0,3).filter(x=>ids.includes(x?.project)).map(x=>({project:x.project,clicks:count(x.clicks),impressions:count(x.impressions)})):[];
+   const response=await request('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:env.OPENAI_MODEL||'gpt-4.1-mini',store:false,max_output_tokens:700,instructions:'Ты аналитик TG Studio Hub. Отвечай по-русски, кратко, только на основе переданных измерений. Отсутствующие данные не нули. Не смешивай регистрации разных типов, клики, заявки и клиентов. Не утверждай причинность, не выдумывай CAC и не обещай действия. Не запрашивай персональные данные. Рекомендации по рекламе только как гипотезы.',input:JSON.stringify({question:body.question,agent:String(body.agent||'director').slice(0,30),data:d,searchClientSnapshot:search,adSpend:spend})})});
+   const answer=(response.output||[]).flatMap(x=>x.content||[]).filter(x=>x.type==='output_text').map(x=>x.text).join('\n').trim();
+   if(!answer)throw Error();
+   return {status:200,data:{answer}};
+  }catch{return {status:502,data:{error:'Не удалось получить ответ OpenAI'}}}finally{aiBusy=false}
+ }
+ return {close(){stopped=true;clearTimeout(startup);clearInterval(timer)},async handle(req,res,url,raw){
+  if(req.method==='GET'&&url.pathname==='/api/v1/acquisition'){
+   const range=parseRange(url);if(!range)return reply(res,400,{error:'Invalid range'});
+   return reply(res,200,await collect(range.from,range.to,range.project,url.searchParams.get('monitor')==='1'));
+  }
+  if(req.method==='GET'&&url.pathname==='/api/v1/acquisition/reports')return reply(res,200,{reports:savedReports(),schedule:scheduleInfo()});
+  if(req.method!=='POST'||req.headers.origin!==origin.origin)return reply(res,403,{error:'Forbidden origin'});
+  let body;try{body=JSON.parse(raw.toString())}catch{return reply(res,400,{error:'Invalid JSON'})}
+  if(url.pathname==='/api/v1/acquisition/confirm'){
+   if(body?.project!=='pos'||!['lead','customer'].includes(body.type)||!sources.includes(body.source)||!safeDate(body.day)||body.day>day()||!/^manual-confirm:[a-f0-9-]{36}$/.test(body.id||''))return reply(res,400,{error:'Invalid confirmation'});
+   sqlite.prepare('INSERT INTO hub_events(id,project,type,source,amount,paid,day,created_at) VALUES(?,?,?,?,0,0,?,?) ON CONFLICT DO NOTHING').run(body.id,'pos',body.type,body.source,body.day,new Date().toISOString());
+   return reply(res,200,{ok:true});
+  }
+  if(url.pathname==='/api/v1/acquisition/ai'){const d=await ai(body);return reply(res,d.status,d.data)}
+  return reply(res,404,{error:'Not found'});
+ }};
+}

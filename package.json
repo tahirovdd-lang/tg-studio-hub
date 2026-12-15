@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check dist/app.js && node --check server.mjs && node --check google-search.mjs",
+    "check": "node --check dist/app.js && node --check server.mjs && node --check google-search.mjs && node --check acquisition.mjs",
     "build": "node scripts/build-worker.mjs",
     "test": "node --test tests/*.test.mjs"
   },
