@@ -1,6 +1,7 @@
 import { randomBytes, createHash, createCipheriv, createDecipheriv, timingSafeEqual } from 'node:crypto';
 
 const scope = 'https://www.googleapis.com/auth/webmasters.readonly';
+const gaScope = 'https://www.googleapis.com/auth/analytics.readonly';
 const root = 'https://www.googleapis.com/webmasters/v3';
 const domains = {pos:'caseonepos.uz',profi:'profiuz.uz',menu:'menucase.uz'};
 const brand = {pos:'(?i)(case[ ._-]*one[ ._-]*pos|caseonepos|кейс[ ._-]*ван)',profi:'(?i)(profi[ ._-]*uz|профи[ ._-]*уз)',menu:'(?i)(menu[ ._-]*case|меню[ ._-]*кейс)'};
@@ -19,16 +20,18 @@ export function createGoogleSearch(sqlite,reply,origin,env=process.env,fetcher=f
   const redirect=origin.origin+'/api/v1/google/callback';
   const key=secret?createHash('sha256').update('hub-google-token:'+secret).digest():null;
   sqlite.exec('CREATE TABLE IF NOT EXISTS hub_google_auth (id INTEGER PRIMARY KEY CHECK(id=1), encrypted TEXT NOT NULL)');
+  sqlite.exec('CREATE TABLE IF NOT EXISTS hub_google_ga4_auth (id INTEGER PRIMARY KEY CHECK(id=1), encrypted TEXT NOT NULL)');
   const pending=new Map();
-  let access=null, refreshing=null;
-  const saved=()=>sqlite.prepare('SELECT encrypted FROM hub_google_auth WHERE id=1').get()?.encrypted;
-  function store(token) {
+  let access=null, refreshing=null,gaAccess=null,gaRefreshing=null;
+  const table=purpose=>purpose==='ga4'?'hub_google_ga4_auth':'hub_google_auth';
+  const saved=(purpose)=>sqlite.prepare('SELECT encrypted FROM '+table(purpose)+' WHERE id=1').get()?.encrypted;
+  function store(token,purpose) {
     const iv=randomBytes(12), c=createCipheriv('aes-256-gcm',key,iv);
     const payload=Buffer.concat([c.update(token,'utf8'),c.final()]);
-    sqlite.prepare('INSERT INTO hub_google_auth(id,encrypted) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET encrypted=excluded.encrypted').run([iv,c.getAuthTag(),payload].map(b=>b.toString('base64url')).join('.'));
+    sqlite.prepare('INSERT INTO '+table(purpose)+'(id,encrypted) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET encrypted=excluded.encrypted').run([iv,c.getAuthTag(),payload].map(b=>b.toString('base64url')).join('.'));
   }
-  function read() {
-    const [iv,tag,payload]=saved().split('.').map(x=>Buffer.from(x,'base64url'));
+  function read(purpose) {
+    const [iv,tag,payload]=saved(purpose).split('.').map(x=>Buffer.from(x,'base64url'));
     const c=createDecipheriv('aes-256-gcm',key,iv);c.setAuthTag(tag);
     return Buffer.concat([c.update(payload),c.final()]).toString('utf8');
   }
@@ -51,6 +54,17 @@ export function createGoogleSearch(sqlite,reply,origin,env=process.env,fetcher=f
     })().finally(()=>{refreshing=null});
     return refreshing;
   }
+  async function getGa4Access(){
+    if(gaAccess && gaAccess.until>Date.now()) return gaAccess.value;
+    if(!gaRefreshing)gaRefreshing=(async()=>{
+      const t=await token({grant_type:'refresh_token',refresh_token:read('ga4')});
+      if(!t.access_token)throw Error('Invalid token');
+      if(t.refresh_token)store(t.refresh_token,'ga4');
+      gaAccess={value:t.access_token,until:Date.now()+Math.max(0,(Number(t.expires_in)||3600)-60)*1000};
+      return gaAccess.value;
+    })().finally(()=>{gaRefreshing=null});
+    return gaRefreshing;
+  }
   function jump(res,location,extra={}) {
     res.writeHead(303,{'Location':location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',...extra});res.end();
   }
@@ -60,14 +74,16 @@ export function createGoogleSearch(sqlite,reply,origin,env=process.env,fetcher=f
     const p=pending.get(state);
     if(!configured || !p || p.expires<Date.now() || !safeEqual(state,fromCookie)) return reply(res,400,{error:'Invalid or expired Google authorization. Start again from Hub.'});
     pending.delete(state);
+    const ga=p.purpose==='ga4';
     try {
       if(url.searchParams.has('error') || !url.searchParams.get('code')) throw Error('Denied');
       const t=await token({grant_type:'authorization_code',code:url.searchParams.get('code'),redirect_uri:redirect,code_verifier:p.verifier});
-      if(!t.refresh_token || !t.access_token || !String(t.scope||'').split(' ').includes(scope)) throw Error('Read-only offline permission not granted');
-      store(t.refresh_token);
-      access={value:t.access_token,until:Date.now()+Math.max(0,(Number(t.expires_in)||3600)-60)*1000};
-      return jump(res,'/?google=connected',{'Set-Cookie':cookie('',0)});
-    } catch {return jump(res,'/?google=failed',{'Set-Cookie':cookie('',0)});}
+      if(!t.refresh_token || !t.access_token || !String(t.scope||'').split(' ').includes(ga?gaScope:scope)) throw Error('Read-only offline permission not granted');
+      store(t.refresh_token,p.purpose);
+      const cached={value:t.access_token,until:Date.now()+Math.max(0,(Number(t.expires_in)||3600)-60)*1000};
+      if(ga)gaAccess=cached;else access=cached;
+      return jump(res,ga?'/?ga4=connected':'/?google=connected',{'Set-Cookie':cookie('',0)});
+    } catch {return jump(res,ga?'/?ga4=failed':'/?google=failed',{'Set-Cookie':cookie('',0)});}
   }
   async function analytics(days,project) {
     const requested=Object.keys(domains).filter(p=>project==='all'||project===p);
@@ -101,16 +117,16 @@ export function createGoogleSearch(sqlite,reply,origin,env=process.env,fetcher=f
     }));
     return result;
   }
-  return {callback,async handle(req,res,url) {
+  return {callback,getGa4Access,ga4Available:()=>Boolean(configured&&saved('ga4')),async handle(req,res,url) {
     if(req.method!=='GET') return reply(res,405,{error:'Method not allowed'});
     if(url.pathname==='/api/v1/google/start') {
       if(!configured) return reply(res,503,{error:'Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Bothost'});
       if(req.headers['sec-fetch-site']==='cross-site') return reply(res,403,{error:'Forbidden origin'});
       for(const [s,p] of pending) if(p.expires<Date.now()) pending.delete(s);
       if(pending.size>=20) return reply(res,429,{error:'Retry later'});
-      const state=random(),verifier=random();
-      pending.set(state,{verifier,expires:Date.now()+600000});
-      const params=new URLSearchParams({client_id:id,redirect_uri:redirect,response_type:'code',scope,access_type:'offline',prompt:'consent',state,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'});
+      const state=random(),verifier=random(),purpose=url.searchParams.get('purpose')==='ga4'?'ga4':'search';
+      pending.set(state,{verifier,purpose,expires:Date.now()+600000});
+      const params=new URLSearchParams({client_id:id,redirect_uri:redirect,response_type:'code',scope:purpose==='ga4'?gaScope:scope,access_type:'offline',prompt:'consent',state,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'});
       return jump(res,'https://accounts.google.com/o/oauth2/v2/auth?'+params,{'Set-Cookie':cookie(state,600)});
     }
     if(url.pathname==='/api/v1/google/analytics') {

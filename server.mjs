@@ -59,7 +59,7 @@ function reply(res, status, payload, headers = {}) {
 sqlite.exec('CREATE TABLE IF NOT EXISTS hub_ad_notes (id TEXT PRIMARY KEY REFERENCES hub_events(id) ON DELETE CASCADE, comment TEXT NOT NULL)');
 const webAnalytics = createWebAnalytics(sqlite, reply);
 const googleSearch = createGoogleSearch(sqlite, reply, origin);
-const acquisition = createAcquisition(sqlite, reply, origin);
+const acquisition = createAcquisition(sqlite, reply, origin, process.env, fetch, googleSearch);
 const server = http.createServer(async (req, res) => {
   try {
     if (!req.url?.startsWith('/') || req.url.startsWith('//')) return reply(res, 400, {error:'Invalid URL'});

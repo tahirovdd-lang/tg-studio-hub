@@ -14,7 +14,7 @@ const gaSource=value=>{const x=String(value||'').toLowerCase();if(x.includes('go
 const sourceCounts=data=>Object.fromEntries(sources.filter(k=>count(data?.[k])!==null).map(k=>[k,data[k]]));
 const safeDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 const projectLabel={pos:'CaseonePOS',profi:'Profi.UZ',menu:'MenuCase'};
-export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fetch){
+export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fetch,google=null){
  sqlite.exec(`CREATE TABLE IF NOT EXISTS hub_telegram_daily(project TEXT NOT NULL,day TEXT NOT NULL,members INTEGER NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project,day));
  CREATE TABLE IF NOT EXISTS hub_acquisition_reports(day TEXT NOT NULL,days INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(day,days));`);
  let gaToken,gaPending,scheduled=false,stopped=false,aiBusy=false;
@@ -66,6 +66,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
   }catch{return state('error')}
  }
  async function analyticsToken(){
+  if(google?.ga4Available())return google.getGa4Access();
   if(gaToken&&gaToken.expires>Date.now())return gaToken.value;
   if(!gaPending)gaPending=(async()=>{
    const key=JSON.parse(env.GA4_SERVICE_ACCOUNT_JSON||'{}');
@@ -82,7 +83,8 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
  }
  async function ga4(project,from,to){
   const property=env['GA4_'+project.toUpperCase()+'_PROPERTY_ID'];
-  if(!property||!env.GA4_SERVICE_ACCOUNT_JSON)return state('not_configured');
+  if(!property)return state('not_configured',{reason:'property'});
+  if(!env.GA4_SERVICE_ACCOUNT_JSON&&!google?.ga4Available())return state('not_configured',{reason:'authorization'});
   try{
    if(!/^\d+$/.test(property))throw Error();
    const token=await analyticsToken();
@@ -95,7 +97,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    const grouped=new Map();
    for(const r of (channels.rows||[]).slice(0,15)){const label=gaSource(r.dimensionValues?.[0]?.value),value=count(Number(r.metricValues?.[0]?.value));if(value!==null)grouped.set(label,(grouped.get(label)||0)+value);}
    return state('ok',{activeUsers:vals[0]??null,newUsers:vals[1]??null,sessions:vals[2]??null,pageViews:vals[3]??null,channels:[...grouped].map(([source,sessions])=>({source,sessions}))});
-  }catch{return state('error')}
+  }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
  }
  async function monitor(project){
   try{
