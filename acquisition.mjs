@@ -67,7 +67,8 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
   const n=type=>rows.find(r=>r.type===type)?.n||0;
   const intents=sqlite.prepare("SELECT COUNT(*) n FROM hub_web_intents WHERE project=? AND action='consultation' AND day>=? AND day<=?").get(project,from,to).n;
   const leads=sqlite.prepare("SELECT source,COUNT(*) n FROM hub_events WHERE project=? AND day>=? AND day<=? AND type='lead' GROUP BY source").all(project,from,to);
-  return {visits:n('visit'),leads:n('lead'),customers:n('customer'),consultationAttempts:intents,leadSources:Object.fromEntries(leads.map(x=>[x.source,x.n]))};
+  const telegramVisits=sqlite.prepare("SELECT COUNT(*) n FROM hub_events WHERE project=? AND day>=? AND day<=? AND type='visit' AND source='Telegram'").get(project,from,to).n;
+  return {visits:n('visit'),leads:n('lead'),customers:n('customer'),consultationAttempts:intents,telegramVisits,leadSources:Object.fromEntries(leads.map(x=>[x.source,x.n]))};
  }
  async function telegram(project,from,to){
   const suffix=project.toUpperCase(),chat=env['HUB_TELEGRAM_'+suffix+'_CHAT'],token=env['HUB_TELEGRAM_'+suffix+'_TOKEN']||env.HUB_TELEGRAM_BOT_TOKEN;
