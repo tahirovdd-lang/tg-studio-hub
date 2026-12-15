@@ -5,6 +5,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import worker from './dist/server/index.js';
+import { createGoogleSearch } from './google-search.mjs';
 import { createWebAnalytics } from './web-analytics.mjs';
 
 const { HUB_ADMIN_USER, HUB_ADMIN_PASSWORD, HUB_INGEST_TOKEN, HUB_PUBLIC_URL,
@@ -56,6 +57,7 @@ function reply(res, status, payload, headers = {}) {
 }
 sqlite.exec('CREATE TABLE IF NOT EXISTS hub_ad_notes (id TEXT PRIMARY KEY REFERENCES hub_events(id) ON DELETE CASCADE, comment TEXT NOT NULL)');
 const webAnalytics = createWebAnalytics(sqlite, reply);
+const googleSearch = createGoogleSearch(sqlite, reply, origin);
 const server = http.createServer(async (req, res) => {
   try {
     if (!req.url?.startsWith('/') || req.url.startsWith('//')) return reply(res, 400, {error:'Invalid URL'});
@@ -64,9 +66,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && ['/healthz','/health'].includes(url.pathname)) return reply(res, 200, {ok:true});
     const webProject = {'/api/v1/web/caseonepos':'pos','/api/v1/web/profi':'profi','/api/v1/web/vintage':'vintage','/api/v1/web/menu':'menu'}[url.pathname];
     if (webProject) return await webAnalytics.collect(req,res,webProject);
+    if (url.pathname === '/api/v1/google/callback' && req.method === 'GET') return await googleSearch.callback(req,res,url);
     const isOwner = match(req.headers.authorization, adminHash);
     const isIngest = req.method === 'POST' && ingestPaths.has(url.pathname) && match(req.headers.authorization, ingestHash);
     if (!isOwner && !isIngest) return reply(res, 401, {error:'Authentication required'}, url.pathname.startsWith('/api/') ? {} : {'WWW-Authenticate':'Basic realm="TG Studio Hub", charset="UTF-8"'});
+    if (isOwner && url.pathname.startsWith('/api/v1/google/')) return await googleSearch.handle(req,res,url);
     // Never trust caller-supplied site identity, host or forwarded headers.
     const headers = new Headers();
     for (const name of ['origin','content-type','accept']) {
