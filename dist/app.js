@@ -89,7 +89,10 @@ function acqMetrics(){
   if(selected==='menu'){metric('Одобрения ресторанов',p?.approved,acqState(p));metric('Активные рестораны',p?.activeTotal,'Все зарегистрированные, на текущий момент');metric('Ожидают активации',p?.pendingTotal,'Все зарегистрированные, на текущий момент');}
  }
  if(['pos','profi','menu'].includes(selected)){
-  const p=row(selected);metric('Telegram · подписчики',p?.telegram?.members,p?.telegram?.asOf?'На '+p.telegram.asOf:acqState(p?.telegram));metric('Telegram · прирост',p?.telegram?.netChange,'Нужны снимки на обе даты периода');
+  const p=row(selected);
+  if(selected==='pos'){metric('Telegram · обращения',p?.local?.consultationAttempts,'Переходы к менеджеру, не переписки');}
+  if(selected==='profi'||selected==='menu'){metric('Telegram · активные',p?.bot?.activeUsers,acqState(p?.bot));metric('Telegram · новые',p?.bot?.newUsers,'Впервые замеченные после начала сбора');metric('Telegram · запуски /start',p?.bot?.starts,acqState(p?.bot));metric('Telegram · вернулись',p?.bot?.returningUsers,'Активные, впервые замеченные ранее');}
+  if(p?.telegram?.status==='ok'){metric('Telegram · подписчики канала',p.telegram.members,p.telegram.asOf?'На '+p.telegram.asOf:acqState(p.telegram));metric('Telegram · прирост канала',p.telegram.netChange,'Нужны снимки на обе даты периода');}
   metric('GA4 · пользователи',p?.ga4?.activeUsers,acqState(p?.ga4));metric('GA4 · сеансы',p?.ga4?.sessions,acqState(p?.ga4));
  }
  return cards.join('');
@@ -97,12 +100,12 @@ function acqMetrics(){
 function acqDetails(){
  const rows=acqRows();if(!rows.length)return acqLoading?'<p class="mini">Обновляем регистрации и каналы…</p>':'';
  const tr=rows.map(p=>{
-  const name=projects.find(x=>x.id===p.id)?.name||p.id,r=p.registration,g=p.ga4,tg=p.telegram;
-  return '<tr><td>'+esc(name)+'</td><td>'+acqVal(p.id==='pos'?p.local.leads:r.registrations)+'</td><td>'+esc(acqState(r))+'</td><td>'+acqVal(tg.members)+'</td><td>'+acqVal(tg.netChange)+'</td><td>'+esc(acqState(tg))+'</td><td>'+acqVal(g.activeUsers)+'</td><td>'+acqVal(g.newUsers)+'</td><td>'+acqVal(g.sessions)+'</td><td>'+esc(acqState(g))+'</td></tr>';
+  const name=projects.find(x=>x.id===p.id)?.name||p.id,r=p.registration,g=p.ga4,tg=p.telegram,bot=p.bot;
+  return '<tr><td>'+esc(name)+'</td><td>'+acqVal(p.id==='pos'?p.local.leads:r.registrations)+'</td><td>'+esc(acqState(r))+'</td><td>'+acqVal(bot?.starts)+'</td><td>'+acqVal(bot?.activeUsers)+'</td><td>'+acqVal(bot?.newUsers)+'</td><td>'+esc(p.id==='pos'?'Личный Telegram':acqState(bot))+'</td><td>'+acqVal(g.activeUsers)+'</td><td>'+acqVal(g.newUsers)+'</td><td>'+acqVal(g.sessions)+'</td><td>'+esc(acqState(g))+'</td></tr>';
  }).join('');
  const src=rows.flatMap(p=>Object.entries(p.id==='pos'?p.local.leadSources:(p.registration.sources||{})).map(([channel,n])=>'<tr><td>'+esc(projects.find(x=>x.id===p.id)?.name||p.id)+'</td><td>'+esc(channel)+'</td><td>'+acqVal(n)+'</td></tr>')).join('');
  const gaRows=rows.flatMap(p=>(p.ga4.channels||[]).map(x=>'<tr><td>'+esc(projects.find(v=>v.id===p.id)?.name||p.id)+'</td><td>'+esc(x.source)+'</td><td>'+acqVal(x.sessions)+'</td></tr>')).join('');
- return '<div class="card section"><div class="row spread"><h2>Регистрации и каналы</h2>'+ (selected==='all'||selected==='pos'?btn('Подтвердить обращение CaseonePOS','confirm-pos','primary'):'')+'</div><p class="mini">CaseonePOS — подтверждённые заявки, Profi.UZ — подтверждённые аккаунты, MenuCase — зарегистрированные рестораны. Telegram — подписки, а не клиенты. GA4 — отдельные измерения, не складываются со счётчиком Hub.</p><div class="tablewrap"><table><thead><tr><th>Проект</th><th>Регистрации / заявки</th><th>Статус</th><th>Telegram подписчики</th><th>Прирост</th><th>Статус Telegram</th><th>GA4 пользователи</th><th>Новые пользователи</th><th>Сеансы</th><th>Статус GA4</th></tr></thead><tbody>'+tr+'</tbody></table></div><h3 class="section">Источники регистраций / подтверждённых заявок</h3>'+(src?'<div class="tablewrap"><table><thead><tr><th>Проект</th><th>Источник</th><th>Количество</th></tr></thead><tbody>'+src+'</tbody></table></div>':'<p class="mini">Нет доступных источников за период.</p>')+'<p class="mini">Unknown — источник не определён. Атрибуция по меткам браузера; старые и часть OAuth-регистраций могут не иметь источника.</p>'+(gaRows?'<h3 class="section">Каналы GA4 · наиболее частые источники</h3><div class="tablewrap"><table><thead><tr><th>Проект</th><th>Канал</th><th>Сеансы</th></tr></thead><tbody>'+gaRows+'</tbody></table></div>':'')+'</div>';
+ return '<div class="card section"><div class="row spread"><h2>Регистрации и каналы</h2>'+ (selected==='all'||selected==='pos'?btn('Подтвердить обращение CaseonePOS','confirm-pos','primary'):'')+'</div><p class="mini">CaseonePOS — подтверждённые заявки, Profi.UZ — подтверждённые аккаунты, MenuCase — зарегистрированные рестораны. Telegram — пользователи ботов, не регистрации на сайте. Новые — впервые замеченные после начала сбора. GA4 — отдельные измерения, не складываются со счётчиком Hub.</p><div class="tablewrap"><table><thead><tr><th>Проект</th><th>Регистрации / заявки</th><th>Статус</th><th>Запуски бота</th><th>Активные</th><th>Новые</th><th>Статус Telegram</th><th>GA4 пользователи</th><th>Новые пользователи</th><th>Сеансы</th><th>Статус GA4</th></tr></thead><tbody>'+tr+'</tbody></table></div><h3 class="section">Источники регистраций / подтверждённых заявок</h3>'+(src?'<div class="tablewrap"><table><thead><tr><th>Проект</th><th>Источник</th><th>Количество</th></tr></thead><tbody>'+src+'</tbody></table></div>':'<p class="mini">Нет доступных источников за период.</p>')+'<p class="mini">Unknown — источник не определён. Атрибуция по меткам браузера; старые и часть OAuth-регистраций могут не иметь источника.</p>'+(gaRows?'<h3 class="section">Каналы GA4 · наиболее частые источники</h3><div class="tablewrap"><table><thead><tr><th>Проект</th><th>Канал</th><th>Сеансы</th></tr></thead><tbody>'+gaRows+'</tbody></table></div>':'')+'</div>';
 }
 function registrationIntegration(){
  const rows=acqData?.projects||[];
@@ -114,7 +117,12 @@ function registrationIntegration(){
  }).join('')+'<p class="mini">За выбранный период: '+period+' дн. CaseonePOS — подтверждённые заявки, Profi.UZ — аккаунты, MenuCase — рестораны. Ноль означает полученный ответ API без новых регистраций; прочерк — данных нет.</p>'+btn('Обновить данные','refresh')+'</div>';
 }
 function acqIntegration(n){
- const kind=n==='Telegram Bot API'?'telegram':n==='Google Analytics 4'?'ga4':null;
+ if(n==='Telegram Bot API'){
+  const bots=acqData?.projects||[];
+  const names={pos:'Личный Telegram',profi:'@Profiuzbekistan_bot',menu:'@Menucase_bot'};
+  return '<div class="card"><h2>Telegram</h2>'+['pos','profi','menu'].map(id=>{const p=bots.find(x=>x.id===id),d=p?.bot;return '<div class="source"><div><strong>'+esc(projects.find(x=>x.id===id)?.name||id)+'</strong><div class="mini">'+esc(names[id])+'</div></div><small>'+esc(id==='pos'?'Переходы на сайт и к менеджеру':d?.status==='ok'?'API подключён':acqState(d)+(d?.httpStatus?' · HTTP '+d.httpStatus:''))+'</small></div>'}).join('')+'</div>';
+ }
+ const kind=n==='Google Analytics 4'?'ga4':null;
  if(n==='OpenAI API')return '<div class="card"><h2>OpenAI API</h2><p>'+ (acqData?.aiConfigured?'Ключ установлен: проверка при запросе':'Ожидается OPENAI_API_KEY в Bothost')+'</p>'+btn('Открыть чат','go:chat')+'</div>';
  if(!kind)return null;
  const ids=['pos','profi','menu'],data=ids.map(id=>(acqData?.projects||[]).find(p=>p.id===id)?.[kind]);

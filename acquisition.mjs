@@ -35,6 +35,15 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    return state('ok',{...field(data,['registrations','clients','specialists','orders','completedOrders']),sources:sourceCounts(data.sources)});
   }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
  }
+ async function profiBot(from,to){
+  const token=env.PROFI_HUB_TOKEN,key=env.PROFI_SUPABASE_ANON_KEY;
+  if(!token||!key)return state('not_configured');
+  try{
+   const data=await request('https://leuuckuyvsbfbiaoqjvm.supabase.co/rest/v1/rpc/tg_hub_profi_bot_metrics',{method:'POST',headers:{apikey:key,...(key.startsWith('sb_publishable_')?{}:{Authorization:'Bearer '+key}),'Content-Type':'application/json'},body:JSON.stringify({p_token:token,p_from:from,p_to:to})});
+   if(data.from!==from||data.to!==to||count(data.activeUsers)===null)throw Error();
+   return state('ok',field(data,['activeUsers','newUsers','returningUsers','starts','trackedTotal']));
+  }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
+ }
  async function menu(from,to){
   const token=env.MENUCASE_HUB_TOKEN;
   if(!token)return state('not_configured');
@@ -108,8 +117,8 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
  async function collect(from,to,project='all',withMonitor=false){
   const requested=ids.filter(p=>project==='all'||project===p);
   const projects=await Promise.all(requested.map(async id=>{
-   const [registration,telegramData,ga,check]=await Promise.all([id==='profi'?profi(from,to):id==='menu'?menu(from,to):Promise.resolve(state('manual')),telegram(id,from,to),ga4(id,from,to),withMonitor?monitor(id):Promise.resolve(null)]);
-   return {id,local:local(id,from,to),registration,telegram:telegramData,ga4:ga,monitor:check};
+   const [registration,telegramData,ga,check,bot]=await Promise.all([id==='profi'?profi(from,to):id==='menu'?menu(from,to):Promise.resolve(state('manual')),telegram(id,from,to),ga4(id,from,to),withMonitor?monitor(id):Promise.resolve(null),id==='profi'?profiBot(from,to):Promise.resolve(state(id==='pos'?'manual':'not_configured'))]);
+   return {id,local:local(id,from,to),registration,telegram:telegramData,bot,ga4:ga,monitor:check};
   }));
   return {from,to,projects,aiConfigured:Boolean(env.OPENAI_API_KEY),schedule:scheduleInfo()};
  }
