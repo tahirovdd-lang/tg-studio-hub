@@ -1,0 +1,25 @@
+// Portable VPS adapter. Put behind HTTPS reverse proxy. Requires distinct credentials.
+import http from 'node:http';import {readFileSync,writeFileSync,mkdirSync,existsSync,renameSync} from 'node:fs';import {timingSafeEqual} from 'node:crypto';import {join} from 'node:path';
+const {HUB_INGEST_TOKEN,HUB_ADMIN_USER,HUB_ADMIN_PASSWORD,PORT='8080'}=process.env;
+if(!HUB_INGEST_TOKEN||HUB_INGEST_TOKEN.length<24||!HUB_ADMIN_USER||!HUB_ADMIN_PASSWORD||HUB_ADMIN_PASSWORD.length<16)throw Error('Set HUB_INGEST_TOKEN (24+ chars), HUB_ADMIN_USER, HUB_ADMIN_PASSWORD (16+ chars)');
+mkdirSync('data',{recursive:true});const file='data/hub.json';let db=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):{events:[],reports:[]};
+const eq=(a,b)=>{const x=Buffer.from(a||''),y=Buffer.from(b||'');return x.length===y.length&&timingSafeEqual(x,y)};
+const admin=req=>eq(req.headers.authorization,'Basic '+Buffer.from(HUB_ADMIN_USER+':'+HUB_ADMIN_PASSWORD).toString('base64'));
+const ingest=req=>eq(req.headers.authorization,'Bearer '+HUB_INGEST_TOKEN);
+const json=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data))};
+const commit=()=>{writeFileSync(file+'.tmp',JSON.stringify(db),{mode:0o600});renameSync(file+'.tmp',file)};
+async function body(req){let s='';for await(const c of req){s+=c;if(s.length>64000)throw Error('too large')}return JSON.parse(s)}
+const projects=new Set(['pos','profi','vintage','menu']);const sourceNames=['Google','Instagram','Telegram','Yandex','Direct','QR / referral'];const types=new Set(['visit','customer','lead','ad_spend']);
+http.createServer(async(req,res)=>{try{const url=new URL(req.url,'http://localhost'),p=url.pathname;
+if(req.method==='POST'&&['/api/v1/events','/api/v1/reports'].includes(p)){if(!ingest(req))return json(res,401,{error:'Unauthorized'});const d=await body(req);if(!d||typeof d.id!=='string'||!d.id||d.id.length>120||!projects.has(d.project))return json(res,400,{error:'Invalid id or project'});
+if(p.endsWith('/events')){if(!types.has(d.type)||!sourceNames.includes(d.source)||d.type==='ad_spend'&&(!Number.isSafeInteger(d.amount)||d.amount<0))return json(res,400,{error:'Invalid event'});if(db.events.some(x=>x.id===d.id))return json(res,200,{duplicate:true});db.events.push({id:d.id,project:d.project,type:d.type,source:d.source,paid:d.type==='customer'&&d.paid===true,amount:d.type==='ad_spend'?d.amount:0,at:new Date().toISOString()})}
+else{if(typeof d.agent!=='string'||typeof d.report!=='string'||d.report.length>16000)return json(res,400,{error:'Invalid report'});if(db.reports.some(x=>x.id===d.id))return json(res,200,{duplicate:true});db.reports.push({id:d.id,project:d.project,agent:d.agent.slice(0,100),report:d.report,at:new Date().toISOString()})}commit();return json(res,201,{ok:true})}
+if(!admin(req)){res.writeHead(401,{'WWW-Authenticate':'Basic realm="TG Studio Hub"','Cache-Control':'no-store'});return res.end('Authentication required')}
+if(p==='/api/v1/summary'&&req.method==='GET'){const days=Math.max(1,Math.min(90,Number(url.searchParams.get('days'))||7)),selected=url.searchParams.get('project')||'all',dateKey=d=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Samarkand',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(d)),today=dateKey(Date.now()),defaultFrom=dateKey(Date.now()-(days-1)*864e5),from=url.searchParams.get('from')||defaultFrom,to=url.searchParams.get('to')||today;
+if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||from>to||Date.parse(to)-Date.parse(from)>90*864e5)return json(res,400,{error:'Invalid date range'});
+const empty=id=>({id,visits:0,clients:0,leads:0,ads:0,paid:0}),ps=[...projects].map(empty),sources=Object.fromEntries(sourceNames.map(n=>[n,0])),daily={};
+for(const e of db.events){const day=dateKey(e.at);if(day<from||day>to||selected!=='all'&&e.project!==selected)continue;const x=ps.find(x=>x.id===e.project);if(!x)continue;daily[day]??={};daily[day][e.project]??=empty(e.project);for(const bucket of [x,daily[day][e.project]]){if(e.type==='visit')bucket.visits++;if(e.type==='lead')bucket.leads++;if(e.type==='customer'){bucket.clients++;if(e.paid)bucket.paid++}if(e.type==='ad_spend')bucket.ads+=e.amount||0}if(e.type==='customer')sources[e.source]++}
+return json(res,200,{projects:ps,sources,daily,from,to,reports:db.reports.slice(-50),mode:'api'})}
+
+const assets={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/style.css':'style.css'};if(req.method!=='GET'||!assets[p])return json(res,404,{error:'Not found'});const f=assets[p];res.writeHead(200,{'Content-Type':f.endsWith('.js')?'text/javascript; charset=utf-8':f.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','X-Content-Type-Options':'nosniff','Cache-Control':'no-store'});res.end(readFileSync(join('dist',f)));
+}catch{json(res,400,{error:'Request failed'})}}).listen(Number(PORT),'127.0.0.1',()=>console.log('TG Studio Hub listening on localhost:'+PORT));
