@@ -30,7 +30,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
   const token=env.PROFI_HUB_TOKEN,key=env.PROFI_SUPABASE_ANON_KEY;
   if(!token||!key)return state('not_configured');
   try{
-   const data=await request('https://leuuckuyvsbfbiaoqjvm.supabase.co/rest/v1/rpc/tg_hub_acquisition',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({p_token:token,p_from:from,p_to:to})});
+   const data=await request('https://leuuckuyvsbfbiaoqjvm.supabase.co/rest/v1/rpc/tg_hub_acquisition',{method:'POST',headers:{apikey:key,...(key.startsWith('sb_publishable_')?{}:{Authorization:'Bearer '+key}),'Content-Type':'application/json'},body:JSON.stringify({p_token:token,p_from:from,p_to:to})});
    if(data.from!==from||data.to!==to||count(data.registrations)===null)throw Error();
    return state('ok',{...field(data,['registrations','clients','specialists','orders','completedOrders']),sources:sourceCounts(data.sources)});
   }catch{return state('error')}
