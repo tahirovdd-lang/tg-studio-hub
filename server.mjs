@@ -5,6 +5,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import worker from './dist/server/index.js';
+import { createWebAnalytics } from './web-analytics.mjs';
 
 const { HUB_ADMIN_USER, HUB_ADMIN_PASSWORD, HUB_INGEST_TOKEN, HUB_PUBLIC_URL,
   HUB_DATA_DIR = './data', PORT = '8080', HOST = '0.0.0.0' } = process.env;
@@ -53,12 +54,14 @@ function reply(res, status, payload, headers = {}) {
   res.writeHead(status, { ...common, 'Content-Type': 'application/json; charset=utf-8', ...headers });
   res.end(JSON.stringify(payload));
 }
+const webAnalytics = createWebAnalytics(sqlite, reply);
 const server = http.createServer(async (req, res) => {
   try {
     if (!req.url?.startsWith('/') || req.url.startsWith('//')) return reply(res, 400, {error:'Invalid URL'});
     const url = new URL(req.url, origin);
     if (url.origin !== origin.origin) return reply(res, 400, {error:'Invalid URL'});
     if (req.method === 'GET' && ['/healthz','/health'].includes(url.pathname)) return reply(res, 200, {ok:true});
+    if (url.pathname === '/api/v1/web/caseonepos') return await webAnalytics.collect(req,res);
     const isOwner = match(req.headers.authorization, adminHash);
     const isIngest = req.method === 'POST' && ingestPaths.has(url.pathname) && match(req.headers.authorization, ingestHash);
     if (!isOwner && !isIngest) return reply(res, 401, {error:'Authentication required'}, url.pathname.startsWith('/api/') ? {} : {'WWW-Authenticate':'Basic realm="TG Studio Hub", charset="UTF-8"'});
@@ -83,6 +86,10 @@ const server = http.createServer(async (req, res) => {
       body = Buffer.concat(chunks);
     }
     const response = await worker.fetch(new Request(url, {method:req.method, headers, body}), { DB, HUB_INGEST_TOKEN });
+    if (response.ok && isOwner && url.pathname === '/api/v1/summary') {
+      const data = webAnalytics.enrich(await response.json(), url.searchParams.get('project') || 'all');
+      return reply(res,response.status,data);
+    }
     res.writeHead(response.status, { ...Object.fromEntries(response.headers), ...common });
     res.end(Buffer.from(await response.arrayBuffer()));
   } catch {
