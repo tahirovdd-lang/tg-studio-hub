@@ -1,5 +1,5 @@
 // Public, limited browser telemetry. It is not an authenticated conversion API.
-const origins = new Set(['https://caseonepos.uz','https://www.caseonepos.uz']);
+const origins = new Map(Object.entries({'caseonepos.uz':'pos','profiuz.uz':'profi','vintage-room.uz':'vintage','menucase.uz':'menu'}).flatMap(([host,id])=>[['https://'+host,id],['https://www.'+host,id]]));
 const sources = ['Google','Instagram','Telegram','Yandex','Direct','QR / referral','Other','Unknown'];
 const actions = ['phone','email','instagram','consultation'];
 const dayKey = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tashkent',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -11,9 +11,9 @@ export function createWebAnalytics(sqlite, reply) {
     CREATE INDEX IF NOT EXISTS hub_web_intents_day_project ON hub_web_intents(day,project);`);
   let windowStart=Date.now(), count=0;
   const cors = origin => ({'Access-Control-Allow-Origin':origin,'Vary':'Origin','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type'});
-  async function collect(req,res) {
+  async function collect(req,res,project='pos') {
     const origin=req.headers.origin;
-    if (!origins.has(origin)) return reply(res,403,{error:'Origin not allowed'});
+    if (origins.get(origin)!==project) return reply(res,403,{error:'Origin not allowed'});
     const headers=cors(origin);
     if(req.method==='OPTIONS') { res.writeHead(204,headers);return res.end(); }
     if(req.method!=='POST') return reply(res,405,{error:'Method not allowed'},headers);
@@ -35,10 +35,10 @@ export function createWebAnalytics(sqlite, reply) {
     if(!d||!uuid.test(d.id)||!sources.includes(d.source)||!['visit','intent'].includes(d.kind)||
       (d.kind==='intent'&&!actions.includes(d.action))||
       Object.keys(d).some(k=>!['id','source','kind','action'].includes(k)))return reply(res,400,{error:'Invalid event'},headers);
-    const now=new Date().toISOString(), day=dayKey(), id='web:pos:'+d.id;
-    if(d.kind==='visit')sqlite.prepare("INSERT INTO hub_events(id,project,type,source,amount,paid,day,created_at) VALUES(?,'pos','visit',?,0,0,?,?) ON CONFLICT(id) DO NOTHING").run(id,d.source,day,now);
-    else sqlite.prepare("INSERT INTO hub_web_intents(id,project,source,action,day,created_at) VALUES(?,'pos',?,?,?,?) ON CONFLICT(id) DO NOTHING").run(id,d.source,d.action,day,now);
-    console.log('[web-analytics] CaseonePOS accepted '+d.kind);
+    const now=new Date().toISOString(), day=dayKey(), id='web:'+project+':'+d.id;
+    if(d.kind==='visit')sqlite.prepare("INSERT INTO hub_events(id,project,type,source,amount,paid,day,created_at) VALUES(?,?,'visit',?,0,0,?,?) ON CONFLICT(id) DO NOTHING").run(id,project,d.source,day,now);
+    else sqlite.prepare("INSERT INTO hub_web_intents(id,project,source,action,day,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING").run(id,project,d.source,d.action,day,now);
+    console.log('[web-analytics] '+project+' accepted '+d.kind);
     return reply(res,200,{ok:true},headers);
   }
   function enrich(data,selected) {
