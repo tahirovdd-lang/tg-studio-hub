@@ -24,7 +24,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
  };
  async function request(url,opts={}){
   const r=await fetcher(url,{...opts,redirect:'error',signal:AbortSignal.timeout(12000)});
-  if(!r.ok)throw Error('Provider request failed');return r.json();
+  if(!r.ok){const err=Error('Provider request failed');err.httpStatus=r.status;throw err}return r.json();
  }
  async function profi(from,to){
   const token=env.PROFI_HUB_TOKEN,key=env.PROFI_SUPABASE_ANON_KEY;
@@ -33,7 +33,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    const data=await request('https://leuuckuyvsbfbiaoqjvm.supabase.co/rest/v1/rpc/tg_hub_acquisition',{method:'POST',headers:{apikey:key,...(key.startsWith('sb_publishable_')?{}:{Authorization:'Bearer '+key}),'Content-Type':'application/json'},body:JSON.stringify({p_token:token,p_from:from,p_to:to})});
    if(data.from!==from||data.to!==to||count(data.registrations)===null)throw Error();
    return state('ok',{...field(data,['registrations','clients','specialists','orders','completedOrders']),sources:sourceCounts(data.sources)});
-  }catch{return state('error')}
+  }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
  }
  async function menu(from,to){
   const token=env.MENUCASE_HUB_TOKEN;
@@ -42,7 +42,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    const data=await request(hosts.menu+'/api/hub/metrics?'+new URLSearchParams({from,to}),{headers:{Authorization:'Bearer '+token}});
    if(data.from!==from||data.to!==to||count(data.registrations)===null)throw Error();
    return state('ok',{...field(data,['registrations','approved','activeTotal','pendingTotal','unknownRegistrationDate']),sources:sourceCounts(data.sources)});
-  }catch{return state('error')}
+  }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
  }
  function local(project,from,to){
   const rows=sqlite.prepare("SELECT type, COUNT(*) n FROM hub_events WHERE project=? AND day>=? AND day<=? AND type IN ('customer','lead','visit') GROUP BY type").all(project,from,to);
