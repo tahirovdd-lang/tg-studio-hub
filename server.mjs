@@ -54,6 +54,7 @@ function reply(res, status, payload, headers = {}) {
   res.writeHead(status, { ...common, 'Content-Type': 'application/json; charset=utf-8', ...headers });
   res.end(JSON.stringify(payload));
 }
+sqlite.exec('CREATE TABLE IF NOT EXISTS hub_ad_notes (id TEXT PRIMARY KEY REFERENCES hub_events(id) ON DELETE CASCADE, comment TEXT NOT NULL)');
 const webAnalytics = createWebAnalytics(sqlite, reply);
 const server = http.createServer(async (req, res) => {
   try {
@@ -85,9 +86,28 @@ const server = http.createServer(async (req, res) => {
       }
       body = Buffer.concat(chunks);
     }
+    if (url.pathname === '/api/v1/ad-expenses' && isOwner && req.method === 'POST') {
+      if (req.headers.origin !== origin.origin) return reply(res,403,{error:'Forbidden origin'});
+      let d; try { d=JSON.parse(body.toString()); } catch { return reply(res,400,{error:'Invalid JSON'}); }
+      if (!d || typeof d.id !== 'string' || !/^manual-ad:[0-9a-f-]{36}$/.test(d.id)) return reply(res,400,{error:'Invalid ID'});
+      if (d.operation === 'delete') {
+        sqlite.prepare("DELETE FROM hub_events WHERE id=? AND type='ad_spend'").run(d.id);
+        return reply(res,200,{ok:true});
+      }
+      if (!['pos','profi','vintage','menu'].includes(d.project) || !['Google','Instagram','Telegram','Yandex','Other'].includes(d.source) || !Number.isSafeInteger(d.amount) || d.amount<=0 || !/^\d{4}-\d{2}-\d{2}$/.test(d.day) || !Number.isFinite(Date.parse(d.day)) || new Date(d.day).toISOString().slice(0,10)!==d.day || d.day>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tashkent',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()) || typeof d.comment!=='string' || d.comment.length>500) return reply(res,400,{error:'Invalid expense'});
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        sqlite.prepare("INSERT INTO hub_events(id,project,type,source,amount,paid,day,created_at) VALUES(?,?,'ad_spend',?,?,0,?,?) ON CONFLICT(id) DO UPDATE SET project=excluded.project,source=excluded.source,amount=excluded.amount,day=excluded.day WHERE hub_events.type='ad_spend'").run(d.id,d.project,d.source,d.amount,d.day,new Date().toISOString());
+        sqlite.prepare("INSERT INTO hub_ad_notes(id,comment) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET comment=excluded.comment").run(d.id,d.comment);
+        sqlite.exec('COMMIT');
+      } catch(e) { sqlite.exec('ROLLBACK'); throw e; }
+      return reply(res,200,{ok:true});
+    }
     const response = await worker.fetch(new Request(url, {method:req.method, headers, body}), { DB, HUB_INGEST_TOKEN });
     if (response.ok && isOwner && url.pathname === '/api/v1/summary') {
       const data = webAnalytics.enrich(await response.json(), url.searchParams.get('project') || 'all');
+      const scope=url.searchParams.get('project')||'all';
+      data.adExpenses=sqlite.prepare("SELECT e.id,e.project,e.source,e.amount,e.day,COALESCE(n.comment,'') comment FROM hub_events e LEFT JOIN hub_ad_notes n ON n.id=e.id WHERE e.type='ad_spend' AND e.day>=? AND e.day<=? AND (?='all' OR e.project=?) ORDER BY e.day DESC,e.created_at DESC").all(data.from,data.to,scope,scope);
       return reply(res,response.status,data);
     }
     res.writeHead(response.status, { ...Object.fromEntries(response.headers), ...common });
