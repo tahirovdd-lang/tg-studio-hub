@@ -10,7 +10,7 @@ No personal customer data is copied to Hub. Google Search Console configuration 
 ## Profi.UZ
 1. In the Profi.UZ Supabase SQL Editor run `supabase/tg_hub_acquisition.sql` from the Profi.UZ repository, as database owner.
 2. Create a different dedicated secret of at least 32 characters. Compute its SHA-256 hex hash locally; use the example INSERT at the end of the SQL file to set only that hash in the protected config table. Do not put the plaintext in SQL history or GitHub.
-3. Set the plaintext `PROFI_HUB_TOKEN` and the project's public anon key `PROFI_SUPABASE_ANON_KEY` in TG Studio Hub. No service-role key required. RPC only returns counts after secret validation. Registration is counted by confirmation date, grouped by current profile role. Completed orders = orders created in the period that currently have completed status. Deleted accounts/orders cannot be reconstructed. Email signup passes browser source metadata; other registration paths without metadata are Unknown.
+3. Set the plaintext `PROFI_HUB_TOKEN` and the project's publishable key (`sb_publishable_...`, recommended) or legacy public anon key in `PROFI_SUPABASE_ANON_KEY` in TG Studio Hub. No service-role key required. RPC only returns counts after secret validation. Registration is counted by confirmation date, grouped by current profile role. Completed orders = orders created in the period that currently have completed status. Deleted accounts/orders cannot be reconstructed. Email signup passes browser source metadata; other registration paths without metadata are Unknown.
 4. Rebuild Hub; Profi.UZ GitHub Pages should publish the updated optional signup attribution script.
 
 ## CaseonePOS
