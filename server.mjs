@@ -62,7 +62,8 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, origin);
     if (url.origin !== origin.origin) return reply(res, 400, {error:'Invalid URL'});
     if (req.method === 'GET' && ['/healthz','/health'].includes(url.pathname)) return reply(res, 200, {ok:true});
-    if (url.pathname === '/api/v1/web/caseonepos') return await webAnalytics.collect(req,res);
+    const webProject = {'/api/v1/web/caseonepos':'pos','/api/v1/web/profi':'profi','/api/v1/web/vintage':'vintage','/api/v1/web/menu':'menu'}[url.pathname];
+    if (webProject) return await webAnalytics.collect(req,res,webProject);
     const isOwner = match(req.headers.authorization, adminHash);
     const isIngest = req.method === 'POST' && ingestPaths.has(url.pathname) && match(req.headers.authorization, ingestHash);
     if (!isOwner && !isIngest) return reply(res, 401, {error:'Authentication required'}, url.pathname.startsWith('/api/') ? {} : {'WWW-Authenticate':'Basic realm="TG Studio Hub", charset="UTF-8"'});
