@@ -24,12 +24,21 @@ export function createWebAnalytics(sqlite, reply) {
     const chunks=[];let n=0;
     for await(const chunk of req){n+=chunk.length;if(n>1024)return reply(res,413,{error:'Payload too large'},headers);chunks.push(chunk);}
     let d;try{d=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{return reply(res,400,{error:'Invalid JSON'},headers)}
+    // Diagnostic probe exercises SQLite writes in a rolled-back transaction; it never changes statistics.
+    if(d && d.kind==='check' && Object.keys(d).length===1){
+      sqlite.exec('SAVEPOINT web_analytics_check');
+      try { sqlite.prepare("INSERT INTO hub_events(id,project,type,source,amount,paid,day,created_at) VALUES(?,'pos','visit','Unknown',0,0,?,?)").run('diagnostic:'+Date.now()+':'+Math.random(),dayKey(),new Date().toISOString()); }
+      finally { sqlite.exec('ROLLBACK TO web_analytics_check; RELEASE web_analytics_check'); }
+      console.log('[web-analytics] CaseonePOS diagnostics: database write check passed (rolled back)');
+      return reply(res,200,{ok:true,diagnostic:true,database:'ok',counted:false},headers);
+    }
     if(!d||!uuid.test(d.id)||!sources.includes(d.source)||!['visit','intent'].includes(d.kind)||
       (d.kind==='intent'&&!actions.includes(d.action))||
       Object.keys(d).some(k=>!['id','source','kind','action'].includes(k)))return reply(res,400,{error:'Invalid event'},headers);
     const now=new Date().toISOString(), day=dayKey(), id='web:pos:'+d.id;
     if(d.kind==='visit')sqlite.prepare("INSERT INTO hub_events(id,project,type,source,amount,paid,day,created_at) VALUES(?,'pos','visit',?,0,0,?,?) ON CONFLICT(id) DO NOTHING").run(id,d.source,day,now);
     else sqlite.prepare("INSERT INTO hub_web_intents(id,project,source,action,day,created_at) VALUES(?,'pos',?,?,?,?) ON CONFLICT(id) DO NOTHING").run(id,d.source,d.action,day,now);
+    console.log('[web-analytics] CaseonePOS accepted '+d.kind);
     return reply(res,200,{ok:true},headers);
   }
   function enrich(data,selected) {
