@@ -118,6 +118,26 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    return state('ok',{activeUsers:vals[0]??null,newUsers:vals[1]??null,sessions:vals[2]??null,pageViews:vals[3]??null,channels:[...grouped].map(([source,sessions])=>({source,sessions}))});
   }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
  }
+ async function metrika(project,from,to){
+  const counter=String(env['YANDEX_METRIKA_'+project.toUpperCase()+'_ID']||'').trim(),token=String(env.YANDEX_METRIKA_TOKEN||'').trim();
+  if(!counter)return state('not_configured',{reason:'counter'});
+  if(!token)return state('not_configured',{reason:'authorization'});
+  if(!/^\d{1,16}$/.test(counter))return state('error',{reason:'counter'});
+  const decimal=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
+  const headers={Authorization:'OAuth '+token};
+  const report=params=>request('https://api-metrika.yandex.net/stat/v1/data?'+new URLSearchParams({ids:counter,date1:from,date2:to,accuracy:'full',lang:'ru',...params}),{headers});
+  try{
+   const [d,traffic]=await Promise.all([
+    report({metrics:'ym:s:visits,ym:s:users,ym:s:pageviews,ym:s:bounceRate,ym:s:avgVisitDurationSeconds'}),
+    report({metrics:'ym:s:visits',dimensions:'ym:s:lastTrafficSource',sort:'-ym:s:visits',limit:'20'})
+   ]);
+   if(!Array.isArray(d.totals)||d.totals.length<5||!Array.isArray(traffic.data))throw Error();
+   const [visits,users,pageViews,bounceRate,avgDurationSeconds]=d.totals.map(decimal);
+   if(visits===null||users===null||pageViews===null)throw Error();
+   const channels=traffic.data.slice(0,20).map(r=>({name:String(r.dimensions?.[0]?.name||'Не определён').slice(0,80),visits:decimal(r.metrics?.[0])})).filter(r=>r.visits!==null);
+   return state('ok',{visits,users,pageViews,bounceRate,avgDurationSeconds,channels,sampled:d.sampled===true||traffic.sampled===true});
+  }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
+ }
  async function monitor(project){
   try{
    const start=Date.now();const r=await fetcher(hosts[project],{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(8000)});
@@ -127,8 +147,8 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
  async function collect(from,to,project='all',withMonitor=false){
   const requested=ids.filter(p=>project==='all'||project===p);
   const projects=await Promise.all(requested.map(async id=>{
-   const [registration,telegramData,ga,check,bot]=await Promise.all([id==='profi'?profi(from,to):id==='menu'?menu(from,to):Promise.resolve(state('manual')),telegram(id,from,to),ga4(id,from,to),withMonitor?monitor(id):Promise.resolve(null),id==='profi'?profiBot(from,to):id==='menu'?menuBot(from,to):Promise.resolve(state('manual'))]);
-   return {id,local:local(id,from,to),registration,telegram:telegramData,bot,ga4:ga,monitor:check};
+   const [registration,telegramData,ga,check,bot,ym]=await Promise.all([id==='profi'?profi(from,to):id==='menu'?menu(from,to):Promise.resolve(state('manual')),telegram(id,from,to),ga4(id,from,to),withMonitor?monitor(id):Promise.resolve(null),id==='profi'?profiBot(from,to):id==='menu'?menuBot(from,to):Promise.resolve(state('manual')),metrika(id,from,to)]);
+   return {id,local:local(id,from,to),registration,telegram:telegramData,bot,ga4:ga,metrika:ym,monitor:check};
   }));
   return {from,to,projects,aiConfigured:Boolean(env.OPENAI_API_KEY),schedule:scheduleInfo()};
  }

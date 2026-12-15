@@ -25,3 +25,6 @@ Create/use GA4 properties and web streams for each site, install tags separately
 ## AI and automation
 `OPENAI_API_KEY` enables real model calls on explicit requests in Hub Chat or AI Agents; optional `OPENAI_MODEL` (default gpt-4.1-mini). Usage is billed by OpenAI; no automatic model calls. Only aggregate measurements and the operator's question are sent, not customer personal details. AI gives analysis, never executes ads or spends money.
 Server automatically stores reports for 1, 7 and 30 days ending yesterday, every day after 09:00 Asia/Tashkent, with last 90 days retained. Daily report includes one HTTP availability check; no SLA claim. The general-purpose custom rules remain preferences, not executing jobs. No email/Telegram delivery configured. Live refresh queries connected providers independently; unknown data and missing permissions appear as unavailable, not fabricated zero.
+
+## Yandex Metrica
+Set YANDEX_METRIKA_TOKEN (OAuth token, metrika:read only) and YANDEX_METRIKA_POS_ID, YANDEX_METRIKA_PROFI_ID, YANDEX_METRIKA_MENU_ID (counter IDs). Create separate counters, turn off Webvisor/form capture, and install consent-gated tags on the public sites separately. Reports are read independently from GA4 and local visit counts. Never commit OAuth tokens.
