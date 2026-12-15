@@ -88,6 +88,12 @@ function acqMetrics(){
   const p=row('menu')?.registration;metric('MenuCase · регистрации',p?.registrations,p?.unknownRegistrationDate?'Новые записи; старые без даты: '+num(p.unknownRegistrationDate):acqState(p));
   if(selected==='menu'){metric('Одобрения ресторанов',p?.approved,acqState(p));metric('Активные рестораны',p?.activeTotal,'Все зарегистрированные, на текущий момент');metric('Ожидают активации',p?.pendingTotal,'Все зарегистрированные, на текущий момент');}
  }
+ if(selected==='all'){
+  for(const id of ['profi','menu']){
+   const p=row(id),d=p?.bot,name=id==='profi'?'Profi.UZ':'MenuCase';
+   metric(name+' · Telegram',d?.activeUsers,d?.status==='ok'?'Новые: '+acqVal(d.newUsers)+' · /start: '+acqVal(d.starts):acqState(d)+(d?.httpStatus?' · HTTP '+d.httpStatus:''));
+  }
+ }
  if(['pos','profi','menu'].includes(selected)){
   const p=row(selected);
   if(selected==='pos'){metric('Telegram · обращения',p?.local?.consultationAttempts,'Переходы к менеджеру, не переписки');}
@@ -120,7 +126,7 @@ function acqIntegration(n){
  if(n==='Telegram Bot API'){
   const bots=acqData?.projects||[];
   const names={pos:'Личный Telegram',profi:'@Profiuzbekistan_bot',menu:'@Menucase_bot'};
-  return '<div class="card"><h2>Telegram</h2>'+['pos','profi','menu'].map(id=>{const p=bots.find(x=>x.id===id),d=p?.bot;return '<div class="source"><div><strong>'+esc(projects.find(x=>x.id===id)?.name||id)+'</strong><div class="mini">'+esc(names[id])+'</div></div><small>'+esc(id==='pos'?'Переходы на сайт и к менеджеру':d?.status==='ok'?'API подключён':acqState(d)+(d?.httpStatus?' · HTTP '+d.httpStatus:''))+'</small></div>'}).join('')+'</div>';
+  return '<div class="card"><h2>Telegram</h2>'+['pos','profi','menu'].map(id=>{const p=bots.find(x=>x.id===id),d=p?.bot;return '<div class="source"><div><strong>'+esc(projects.find(x=>x.id===id)?.name||id)+'</strong><div class="mini">'+esc(names[id])+'</div></div><small>'+esc(id==='pos'?'Переходы на сайт и к менеджеру':d?.status==='ok'?'Активные: '+acqVal(d.activeUsers)+' · Новые: '+acqVal(d.newUsers)+' · /start: '+acqVal(d.starts):acqState(d)+(d?.httpStatus?' · HTTP '+d.httpStatus:''))+'</small></div>'}).join('')+'</div>';
  }
  const kind=n==='Google Analytics 4'?'ga4':null;
  if(n==='OpenAI API')return '<div class="card"><h2>OpenAI API</h2><p>'+ (acqData?.aiConfigured?'Ключ установлен: проверка при запросе':'Ожидается OPENAI_API_KEY в Bothost')+'</p>'+btn('Открыть чат','go:chat')+'</div>';
