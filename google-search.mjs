@@ -85,10 +85,10 @@ export function createGoogleSearch(sqlite,reply,origin,env=process.env,fetcher=f
       return jump(res,ga?'/?ga4=connected':'/?google=connected',{'Set-Cookie':cookie('',0)});
     } catch {return jump(res,ga?'/?ga4=failed':'/?google=failed',{'Set-Cookie':cookie('',0)});}
   }
-  async function analytics(days,project) {
+  async function analytics(days,project,offset=0,totalsOnly=false) {
     const requested=Object.keys(domains).filter(p=>project==='all'||project===p);
     // Search Console uses Pacific dates; allow final reporting to settle.
-    const now=new Date(), from=date(days+2,now), to=date(3,now);
+    const now=new Date(), from=date(days+2+offset,now), to=date(3+offset,now);
     const result={configured,connected:false,from,to,projects:[]};
     if(!configured || !saved()) return result;
     let bearer,sites;
@@ -109,8 +109,8 @@ export function createGoogleSearch(sqlite,reply,origin,env=process.env,fetcher=f
       try {
         const [totals,queries,brands]=await Promise.all([
           query({rowLimit:1}),
-          query({dimensions:['query'],rowLimit:12}),
-          query({dimensionFilterGroups:[{filters:[{dimension:'query',operator:'includingRegex',expression:brand[project]}]}],rowLimit:1})
+          totalsOnly?Promise.resolve({rows:[]}):query({dimensions:['query'],rowLimit:12}),
+          totalsOnly?Promise.resolve({rows:[]}):query({dimensionFilterGroups:[{filters:[{dimension:'query',operator:'includingRegex',expression:brand[project]}]}],rowLimit:1})
         ]);
         return {project,domain,status:'ok',totals:normalized(totals.rows?.[0]),brand:normalized(brands.rows?.[0]),queries:(queries.rows||[]).map(r=>({query:r.keys[0],...normalized(r)}))};
       } catch(e) {return {project,domain,status:e.status===403?'no_access':'error'};}
