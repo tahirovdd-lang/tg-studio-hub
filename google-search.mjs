@@ -117,7 +117,7 @@ export function createGoogleSearch(sqlite,reply,origin,env=process.env,fetcher=f
     }));
     return result;
   }
-  return {callback,getGa4Access,ga4Available:()=>Boolean(configured&&saved('ga4')),async handle(req,res,url) {
+  return {callback,analytics,getGa4Access,ga4Available:()=>Boolean(configured&&saved('ga4')),async handle(req,res,url) {
     if(req.method!=='GET') return reply(res,405,{error:'Method not allowed'});
     if(url.pathname==='/api/v1/google/start') {
       if(!configured) return reply(res,503,{error:'Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Bothost'});
