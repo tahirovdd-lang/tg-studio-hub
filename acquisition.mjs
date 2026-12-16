@@ -143,15 +143,33 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
  let webmasterIdentity=null,webmasterIdentityPending=null;
  const wmRoot='https://api.webmaster.yandex.net/v4';
  const wmNum=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
- const wmError=e=>state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{});
- const wmRead=(url,token)=>request(url,{headers:{Authorization:'OAuth '+token,Accept:'application/json'}});
+ const wmFailure=(stage,reason,httpStatus,code)=>Object.assign(Error('Webmaster API request failed'),{stage,reason,httpStatus,code});
+ const wmError=e=>state('error',{stage:e?.stage||'response',reason:e?.reason||'invalid_response',...(Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{}),...(typeof e?.code==='string'&&/^[A-Z0-9_]{1,60}$/.test(e.code)?{code:e.code}:{})});
+ async function wmRead(url,token,stage){
+  let target=new URL(url);
+  for(let n=0;n<3;n++){
+   if(target.origin!=='https://api.webmaster.yandex.net'||target.username||target.password)throw wmFailure(stage,'redirect');
+   let response;
+   try{response=await fetcher(target.href,{headers:{Authorization:'OAuth '+token,Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(12000)})}
+   catch(e){throw wmFailure(stage,e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network')}
+   if([301,302,303,307,308].includes(response.status)){
+    const loc=response.headers.get('location');if(!loc||n===2)throw wmFailure(stage,'redirect',response.status);
+    target=new URL(loc,target);continue;
+   }
+   let data;
+   try{data=await response.json()}catch{throw wmFailure(stage,response.ok?'invalid_response':'http',response.status)}
+   if(!response.ok||data?.error_code)throw wmFailure(stage,'http',response.status,data?.error_code);
+   return data;
+  }
+  throw wmFailure(stage,'redirect');
+ }
  async function wmIdentity(token){
   if(webmasterIdentity&&webmasterIdentity.expires>Date.now())return webmasterIdentity;
   if(!webmasterIdentityPending)webmasterIdentityPending=(async()=>{
-   const user=await wmRead(wmRoot+'/user',token),uid=String(user.user_id??'');
-   if(!/^\d+$/.test(uid))throw Error();
-   const list=await wmRead(wmRoot+'/user/'+uid+'/hosts',token);
-   if(!Array.isArray(list.hosts))throw Error();
+   const user=await wmRead(wmRoot+'/user',token,'identity'),uid=String(user.user_id??'');
+   if(!/^\d+$/.test(uid))throw wmFailure('identity','invalid_response');
+   const list=await wmRead(wmRoot+'/user/'+uid+'/hosts',token,'hosts');
+   if(!Array.isArray(list.hosts))throw wmFailure('hosts','invalid_response');
    return webmasterIdentity={uid,hosts:list.hosts.filter(h=>h.verified===true&&typeof h.host_id==='string'),expires:Date.now()+300000};
   })().finally(()=>{webmasterIdentityPending=null});
   return webmasterIdentityPending;
@@ -191,26 +209,27 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    const params=new URLSearchParams({date_from:range.from,date_to:range.to,device_type_indicator:'ALL'});
    for(const key of ['TOTAL_SHOWS','TOTAL_CLICKS','AVG_SHOW_POSITION'])params.append('query_indicator',key);
    const popular=new URLSearchParams(params);popular.set('order_by','TOTAL_CLICKS');popular.set('limit','15');
-   const section=async(p,parse)=>{try{return parse(await wmRead(base+p,token))}catch(e){return wmError(e)}};
+   const section=async(p,parse,stage)=>{try{return parse(await wmRead(base+p,token,stage))}catch(e){return wmError(e?.stage?e:wmFailure(stage,'invalid_response'))}};
    const [search,queries,indexing,diagnostics]=await Promise.all([
-    section('/search-queries/all/history?'+params,d=>wmTotals(d,range)),
+    section('/search-queries/all/history?'+params,d=>wmTotals(d,range),'search'),
     section('/search-queries/popular?'+popular,d=>{
      if(!Array.isArray(d.queries))throw Error();
      const rows=d.queries.slice(0,15).map(q=>{const i=q.indicators||{},clicks=wmNum(i.TOTAL_CLICKS),impressions=wmNum(i.TOTAL_SHOWS);return {query:String(q.query_text||'').slice(0,240),clicks,impressions,ctr:impressions>0&&clicks!==null?clicks/impressions:null,position:wmNum(i.AVG_SHOW_POSITION)}}).filter(q=>q.query);
      return state(rows.length?'ok':'no_data',{rows,from:String(d.date_from||range.from).slice(0,10),to:String(d.date_to||range.to).slice(0,10)});
-    }),
+    },'queries'),
     section('/summary',d=>{
      const searchable=wmNum(d.searchable_pages_count),excluded=wmNum(d.excluded_pages_count),sqi=wmNum(d.sqi);
      return state(searchable===null&&excluded===null&&sqi===null?'no_data':'ok',{searchable,excluded,sqi});
-    }),
+    },'indexing'),
     section('/diagnostics',d=>{
      if(!d.problems||typeof d.problems!=='object'||Array.isArray(d.problems))throw Error();
      const entries=Object.entries(d.problems),rows=entries.filter(([,v])=>v?.state==='PRESENT').map(([code,v])=>({code:String(code).slice(0,100),severity:String(v.severity||'').slice(0,40)})).slice(0,80);
      const unknown=entries.filter(([,v])=>v?.state==='UNDEFINED').length;
      return state('ok',{rows,unknown,checked:entries.length});
-    })
+    },'diagnostics')
    ]);
-   return state([search,queries,indexing,diagnostics].every(x=>x.status==='error')?'error':'ok',{range,search,queries,indexing,diagnostics});
+   const sections=[search,queries,indexing,diagnostics],failed=sections.filter(x=>x.status==='error');
+   return failed.length===sections.length?{...failed[0],range,search,queries,indexing,diagnostics}:state('ok',{range,search,queries,indexing,diagnostics,partial:failed.length>0});
   }catch(e){return {...wmError(e),range}}
  }
  async function monitor(project){
