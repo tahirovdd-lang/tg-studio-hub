@@ -130,8 +130,12 @@ function wmStatus(d){
  if(d.status==='not_configured')return 'Не подключено';
  if(d.status==='no_access')return 'Нет подтверждённого доступа';
  if(d.status==='no_data')return 'Нет данных за период';
- if(d.status==='error')return 'Ошибка API'+(d.httpStatus?' · HTTP '+d.httpStatus:'');
- return 'Данные API';
+ if(d.status==='error'){
+  const stage={identity:'Проверка токена',hosts:'Список сайтов',search:'Поиск',queries:'Запросы',indexing:'Индексация',diagnostics:'Диагностика',response:'Ответ API'}[d.stage]||'API';
+  const reason={network:'Ошибка соединения',timeout:'Тайм-аут',redirect:'Перенаправление',invalid_response:'Некорректный ответ',http:'Ошибка API'}[d.reason]||'Ошибка API';
+  return stage+': '+reason+(d.httpStatus?' · HTTP '+d.httpStatus:'')+(d.code?' · '+d.code:'');
+ }
+ return d.partial?'Часть данных доступна':'Данные API';
 }
 const wmRangeLabel=r=>r?.from&&r?.to?esc(r.from)+' — '+esc(r.to):'—';
 function webmasterDetails(){
@@ -148,7 +152,10 @@ function webmasterDetails(){
 }
 function webmasterIntegration(){
  const rows=acqData?.projects||[], ids=['pos','profi','menu'];
- return '<div class="card"><h2>Яндекс Вебмастер</h2>'+ids.map(id=>{const w=rows.find(x=>x.id===id)?.webmaster;return '<div class="source"><span>'+esc(projects.find(p=>p.id===id)?.name||id)+'</span><small>'+esc(w?.status==='ok'?'Подключено':wmStatus(w))+'</small></div>'}).join('')+(ids.every(id=>rows.find(p=>p.id===id)?.webmaster?.status==='ok')?'':'<p class="mini">Укажите YANDEX_WEBMASTER_TOKEN в Bothost (webmaster:hostinfo).</p>')+'</div>';
+ const list=ids.map(id=>rows.find(x=>x.id===id)?.webmaster);
+ const missing=list.some(w=>w?.status==='not_configured');
+ const auth=list.some(w=>[401,403].includes(w?.httpStatus));
+ return '<div class="card"><h2>Яндекс Вебмастер</h2>'+ids.map((id,i)=>{const w=list[i];return '<div class="source"><span>'+esc(projects.find(p=>p.id===id)?.name||id)+'</span><small>'+esc(w?.status==='ok'&&!w.partial?'Подключено':wmStatus(w))+'</small></div>'}).join('')+(missing?'<p class="mini">Укажите YANDEX_WEBMASTER_TOKEN в Bothost (webmaster:hostinfo).</p>':auth?'<p class="mini">Проверьте действительность токена Вебмастера, разрешения приложения и аккаунт, которому принадлежат сайты.</p>':'')+'</div>';
 }
 function registrationIntegration(){
  const rows=acqData?.projects||[];
