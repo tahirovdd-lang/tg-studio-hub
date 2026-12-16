@@ -144,7 +144,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
  const wmRoot='https://api.webmaster.yandex.net/v4';
  const wmNum=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
  const wmFailure=(stage,reason,httpStatus,code)=>Object.assign(Error('Webmaster API request failed'),{stage,reason,httpStatus,code});
- const wmError=e=>state('error',{stage:e?.stage||'response',reason:e?.reason||'invalid_response',...(Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{}),...(typeof e?.code==='string'&&/^[A-Z0-9_]{1,60}$/.test(e.code)?{code:e.code}:{})});
+ const wmError=e=>state(e?.httpStatus===404&&e?.code==='HOST_NOT_LOADED'?'pending':'error',{stage:e?.stage||'response',reason:e?.reason||'invalid_response',...(Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{}),...(typeof e?.code==='string'&&/^[A-Z0-9_]{1,60}$/.test(e.code)?{code:e.code}:{})});
  async function wmRead(url,token,stage){
   let target=new URL(url);
   for(let n=0;n<3;n++){
@@ -228,8 +228,12 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
      return state('ok',{rows,unknown,checked:entries.length});
     },'diagnostics')
    ]);
-   const sections=[search,queries,indexing,diagnostics],failed=sections.filter(x=>x.status==='error');
-   return failed.length===sections.length?{...failed[0],range,search,queries,indexing,diagnostics}:state('ok',{range,search,queries,indexing,diagnostics,partial:failed.length>0});
+   const sections=[search,queries,indexing,diagnostics],failed=sections.filter(x=>x.status==='error'),pending=sections.filter(x=>x.status==='pending');
+   const details={range,search,queries,indexing,diagnostics};
+   if(failed.length===sections.length)return {...failed[0],...details};
+   if(pending.length&&!failed.length)return state('pending',{...details,partial:true});
+   if(failed.length+pending.length===sections.length&&failed.length)return {...failed[0],...details,partial:true};
+   return state('ok',{...details,partial:failed.length+pending.length>0});
   }catch(e){return {...wmError(e),range}}
  }
  async function monitor(project){
