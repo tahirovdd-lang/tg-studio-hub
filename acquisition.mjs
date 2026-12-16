@@ -138,6 +138,81 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    return state('ok',{visits,users,pageViews,bounceRate,avgDurationSeconds,channels,sampled:d.sampled===true||traffic.sampled===true});
   }catch(e){return state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{})}
  }
+
+ // Yandex Webmaster uses its own read-only OAuth token, separate from Metrica.
+ let webmasterIdentity=null,webmasterIdentityPending=null;
+ const wmRoot='https://api.webmaster.yandex.net/v4';
+ const wmNum=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
+ const wmError=e=>state('error',Number.isInteger(e?.httpStatus)?{httpStatus:e.httpStatus}:{});
+ const wmRead=(url,token)=>request(url,{headers:{Authorization:'OAuth '+token,Accept:'application/json'}});
+ async function wmIdentity(token){
+  if(webmasterIdentity&&webmasterIdentity.expires>Date.now())return webmasterIdentity;
+  if(!webmasterIdentityPending)webmasterIdentityPending=(async()=>{
+   const user=await wmRead(wmRoot+'/user',token),uid=String(user.user_id??'');
+   if(!/^\d+$/.test(uid))throw Error();
+   const list=await wmRead(wmRoot+'/user/'+uid+'/hosts',token);
+   if(!Array.isArray(list.hosts))throw Error();
+   return webmasterIdentity={uid,hosts:list.hosts.filter(h=>h.verified===true&&typeof h.host_id==='string'),expires:Date.now()+300000};
+  })().finally(()=>{webmasterIdentityPending=null});
+  return webmasterIdentityPending;
+ }
+ function wmRange(from,to){
+  const shift=(d,n)=>new Date(Date.parse(d+'T12:00:00Z')+n*86400000).toISOString().slice(0,10);
+  // For live reports use the same calendar dates as Search Console (three-day reporting buffer).
+  const end=to===day()?new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()):to;
+  const length=Math.round((Date.parse(to)-Date.parse(from))/86400000);
+  return {from:shift(end,-3-length),to:shift(end,-3)};
+ }
+ function wmSeries(data,key,range){
+  const points=data?.indicators?.[key];
+  if(!Array.isArray(points))return new Map();
+  const out=new Map();
+  for(const p of points){const date=String(p?.date||'').slice(0,10),v=wmNum(p?.value);if(safeDate(date)&&date>=range.from&&date<=range.to&&v!==null)out.set(date,v)}
+  return out;
+ }
+ function wmTotals(data,range){
+  if(!data?.indicators||typeof data.indicators!=='object'||Array.isArray(data.indicators))throw Error();
+  const shows=wmSeries(data,'TOTAL_SHOWS',range),clicks=wmSeries(data,'TOTAL_CLICKS',range),positions=wmSeries(data,'AVG_SHOW_POSITION',range);
+  const sum=m=>m.size?[...m.values()].reduce((a,b)=>a+b,0):null;
+  const impressions=sum(shows),totalClicks=sum(clicks);
+  const dates=[...shows.keys()].filter(d=>shows.get(d)>0);
+  const position=dates.length&&dates.every(d=>positions.has(d))?dates.reduce((n,d)=>n+shows.get(d)*positions.get(d),0)/impressions:null;
+  const sameCoverage=shows.size===clicks.size&&[...shows.keys()].every(d=>clicks.has(d));
+  return {status:impressions===null&&totalClicks===null?'no_data':'ok',impressions,clicks:totalClicks,ctr:impressions>0&&totalClicks!==null&&sameCoverage?totalClicks/impressions:null,position,daysWithData:new Set([...shows.keys(),...clicks.keys()]).size};
+ }
+ async function webmaster(project,from,to){
+  const token=String(env.YANDEX_WEBMASTER_TOKEN||'').trim(),range=wmRange(from,to);
+  if(!token)return state('not_configured',{range});
+  try{
+   const auth=await wmIdentity(token);
+   const host=auth.hosts.find(h=>{try{return new URL(h.ascii_host_url).origin===hosts[project]}catch{return false}});
+   if(!host)return state('no_access',{range});
+   const base=wmRoot+'/user/'+auth.uid+'/hosts/'+encodeURIComponent(host.host_id);
+   const params=new URLSearchParams({date_from:range.from,date_to:range.to,device_type_indicator:'ALL'});
+   for(const key of ['TOTAL_SHOWS','TOTAL_CLICKS','AVG_SHOW_POSITION'])params.append('query_indicator',key);
+   const popular=new URLSearchParams(params);popular.set('order_by','TOTAL_CLICKS');popular.set('limit','15');
+   const section=async(p,parse)=>{try{return parse(await wmRead(base+p,token))}catch(e){return wmError(e)}};
+   const [search,queries,indexing,diagnostics]=await Promise.all([
+    section('/search-queries/all/history?'+params,d=>wmTotals(d,range)),
+    section('/search-queries/popular?'+popular,d=>{
+     if(!Array.isArray(d.queries))throw Error();
+     const rows=d.queries.slice(0,15).map(q=>{const i=q.indicators||{},clicks=wmNum(i.TOTAL_CLICKS),impressions=wmNum(i.TOTAL_SHOWS);return {query:String(q.query_text||'').slice(0,240),clicks,impressions,ctr:impressions>0&&clicks!==null?clicks/impressions:null,position:wmNum(i.AVG_SHOW_POSITION)}}).filter(q=>q.query);
+     return state(rows.length?'ok':'no_data',{rows,from:String(d.date_from||range.from).slice(0,10),to:String(d.date_to||range.to).slice(0,10)});
+    }),
+    section('/summary',d=>{
+     const searchable=wmNum(d.searchable_pages_count),excluded=wmNum(d.excluded_pages_count),sqi=wmNum(d.sqi);
+     return state(searchable===null&&excluded===null&&sqi===null?'no_data':'ok',{searchable,excluded,sqi});
+    }),
+    section('/diagnostics',d=>{
+     if(!d.problems||typeof d.problems!=='object'||Array.isArray(d.problems))throw Error();
+     const entries=Object.entries(d.problems),rows=entries.filter(([,v])=>v?.state==='PRESENT').map(([code,v])=>({code:String(code).slice(0,100),severity:String(v.severity||'').slice(0,40)})).slice(0,80);
+     const unknown=entries.filter(([,v])=>v?.state==='UNDEFINED').length;
+     return state('ok',{rows,unknown,checked:entries.length});
+    })
+   ]);
+   return state([search,queries,indexing,diagnostics].every(x=>x.status==='error')?'error':'ok',{range,search,queries,indexing,diagnostics});
+  }catch(e){return {...wmError(e),range}}
+ }
  async function monitor(project){
   try{
    const start=Date.now();const r=await fetcher(hosts[project],{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(8000)});
@@ -147,8 +222,8 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
  async function collect(from,to,project='all',withMonitor=false){
   const requested=ids.filter(p=>project==='all'||project===p);
   const projects=await Promise.all(requested.map(async id=>{
-   const [registration,telegramData,ga,check,bot,ym]=await Promise.all([id==='profi'?profi(from,to):id==='menu'?menu(from,to):Promise.resolve(state('manual')),telegram(id,from,to),ga4(id,from,to),withMonitor?monitor(id):Promise.resolve(null),id==='profi'?profiBot(from,to):id==='menu'?menuBot(from,to):Promise.resolve(state('manual')),metrika(id,from,to)]);
-   return {id,local:local(id,from,to),registration,telegram:telegramData,bot,ga4:ga,metrika:ym,monitor:check};
+   const [registration,telegramData,ga,check,bot,ym,wm]=await Promise.all([id==='profi'?profi(from,to):id==='menu'?menu(from,to):Promise.resolve(state('manual')),telegram(id,from,to),ga4(id,from,to),withMonitor?monitor(id):Promise.resolve(null),id==='profi'?profiBot(from,to):id==='menu'?menuBot(from,to):Promise.resolve(state('manual')),metrika(id,from,to),webmaster(id,from,to)]);
+   return {id,local:local(id,from,to),registration,telegram:telegramData,bot,ga4:ga,metrika:ym,webmaster:wm,monitor:check};
   }));
   return {from,to,projects,aiConfigured:Boolean(env.OPENAI_API_KEY),schedule:scheduleInfo()};
  }
@@ -186,7 +261,7 @@ export function createAcquisition(sqlite,reply,origin,env=process.env,fetcher=fe
    const d=await collect(from,to,body.project,body.agent==='monitor');
    const spend=sqlite.prepare("SELECT project,source,SUM(amount) amount FROM hub_events WHERE type='ad_spend' AND day>=? AND day<=? AND (?='all' OR project=?) GROUP BY project,source").all(from,to,body.project,body.project);
    const search=Array.isArray(body.search)?body.search.slice(0,3).filter(x=>ids.includes(x?.project)).map(x=>({project:x.project,clicks:count(x.clicks),impressions:count(x.impressions)})):[];
-   const response=await request('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:env.OPENAI_MODEL||'gpt-4.1-mini',store:false,max_output_tokens:700,instructions:'Ты аналитик TG Studio Hub. Отвечай по-русски, кратко, только на основе переданных измерений. Отсутствующие данные не нули. Не смешивай регистрации разных типов, клики, заявки и клиентов. Не утверждай причинность, не выдумывай CAC и не обещай действия. Не запрашивай персональные данные. Рекомендации по рекламе только как гипотезы.',input:JSON.stringify({question:body.question,agent:String(body.agent||'director').slice(0,30),data:d,searchClientSnapshot:search,adSpend:spend})})});
+   const response=await request('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+env.OPENAI_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:env.OPENAI_MODEL||'gpt-4.1-mini',store:false,max_output_tokens:700,instructions:'Ты аналитик TG Studio Hub. Отвечай по-русски, кратко, только на основе переданных измерений. Отсутствующие данные не нули. Не смешивай регистрации разных типов, клики, заявки и клиентов. Не утверждай причинность, не выдумывай CAC и не обещай действия. Не запрашивай персональные данные. Рекомендации по рекламе только как гипотезы.',input:JSON.stringify({question:body.question,agent:String(body.agent||'director').slice(0,30),data:{...d,projects:d.projects.map(p=>({...p,webmaster:p.webmaster?{...p.webmaster,queries:undefined}:undefined}))},searchClientSnapshot:search,adSpend:spend})})});
    const answer=(response.output||[]).flatMap(x=>x.content||[]).filter(x=>x.type==='output_text').map(x=>x.text).join('\n').trim();
    if(!answer)throw Error();
    return {status:200,data:{answer}};
