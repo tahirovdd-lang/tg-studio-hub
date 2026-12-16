@@ -28,3 +28,7 @@ Server automatically stores reports for 1, 7 and 30 days ending yesterday, every
 
 ## Yandex Metrica
 Set YANDEX_METRIKA_TOKEN (OAuth token, metrika:read only) and YANDEX_METRIKA_POS_ID, YANDEX_METRIKA_PROFI_ID, YANDEX_METRIKA_MENU_ID (counter IDs). Create separate counters, turn off Webvisor/form capture, and install consent-gated tags on the public sites separately. Reports are read independently from GA4 and local visit counts. Never commit OAuth tokens.
+
+## Yandex Webmaster
+
+Verify the three HTTPS sites in Webmaster; set `YANDEX_WEBMASTER_TOKEN` in Bothost with the `webmaster:hostinfo` read access. Use a separate OAuth token from Metrica; no write or verification access is used by Hub. It reads verified hosts automatically and requests search history, top queries, indexing summary and diagnostics. Live search date ranges match Google Search Console's three-day reporting buffer; the provider's returned query dates and current index/diagnostic snapshot are displayed separately. Missing values remain null. Raw Webmaster query strings are not forwarded to the OpenAI agent. Do not commit the token.
