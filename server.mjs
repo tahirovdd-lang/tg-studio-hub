@@ -10,7 +10,9 @@ import { createGoogleSearch } from './google-search.mjs';
 import { createWebAnalytics } from './web-analytics.mjs';
 
 const { HUB_ADMIN_USER, HUB_ADMIN_PASSWORD, HUB_INGEST_TOKEN, HUB_PUBLIC_URL,
-  HUB_DATA_DIR = './data', PORT = '8080', HOST = '0.0.0.0' } = process.env;
+  HUB_DATA_DIR = './data', HOST = '0.0.0.0' } = process.env;
+// Bot-Hosting assigns SERVER_PORT; Bothost and VPS continue to use PORT.
+const PORT = process.env.SERVER_PORT || process.env.PORT || '8080';
 if (!HUB_ADMIN_USER || HUB_ADMIN_USER.includes(':') || !HUB_ADMIN_PASSWORD ||
     HUB_ADMIN_PASSWORD.length < 16 || !HUB_INGEST_TOKEN || HUB_INGEST_TOKEN.length < 32) {
   throw new Error('Set HUB_ADMIN_USER, HUB_ADMIN_PASSWORD (16+ chars), HUB_INGEST_TOKEN (32+ chars)');
